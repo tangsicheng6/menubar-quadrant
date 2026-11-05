@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The generous outer margin keeps the icon from feeling oversized in Finder and Launchpad. -->
+  <rect x="92" y="96" width="840" height="840" rx="204"
+        fill="#123747" fill-opacity="0.18"/>
+  <rect x="92" y="72" width="840" height="840" rx="204"
+        fill="#d9f2fb"/>
+  <path d="M296 72h432c113 0 204 91 204 204v78C735 245 453 236 92 360v-84C92 163 183 72 296 72z"
+        fill="#f5fcff" fill-opacity="0.72"/>
+  <rect x="108" y="88" width="808" height="808" rx="188"
+        fill="none" stroke="#ffffff" stroke-width="12" stroke-opacity="0.72"/>
+
+  <!-- Four fixed centers mirror the menu-bar icon. Varying diameters create its breathing rhythm. -->
+  <g fill="#123747" fill-opacity="0.16" transform="translate(0 10)">
+    <circle cx="335" cy="330" r="122"/>
+    <circle cx="676" cy="332" r="86"/>
+    <circle cx="337" cy="672" r="74"/>
+    <circle cx="676" cy="670" r="108"/>
+  </g>
+  <g fill="#17495e">
+    <circle cx="335" cy="330" r="122"/>
+    <circle cx="676" cy="332" r="86"/>
+    <circle cx="337" cy="672" r="74"/>
+    <circle cx="676" cy="670" r="108"/>
+  </g>
+</svg>
