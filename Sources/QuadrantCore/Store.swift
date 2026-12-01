@@ -35,10 +35,13 @@ public final class Store {
     public static func defaultURL() throws -> URL {
         let dir = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("com.tsc.menubar-quadrant")
+            .appendingPathComponent(dataDirectoryName)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("db.json")
     }
+
+    /// 数据目录名（`~/Library/Application Support/` 下）。桌面小组件在沙盒里，家目录要自己取，只共用这个名字。
+    public static let dataDirectoryName = "com.tsc.menubar-quadrant"
 
     /// 文件不存在时得到空库，不抛错——首次启动是正常情况，不是错误
     public func load() throws {

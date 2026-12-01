@@ -1164,7 +1164,7 @@ do {
     T.expect(generateHabitInstances(in: &db, now: wed, calendar: cal), 0, "doneCount >= targetCount 后不生成")
     T.expect(db.tasks.count, 0, "达标：没有任务")
     db = Database(projects: [habit(.daily, through: d("2026-08-24"), target: 48, done: 47)])
-    T.expect(generateHabitInstances(in: &db, now: wed, calendar: cal), 2, "未达标（47/48）照常生成")
+    T.expect(generateHabitInstances(in: &db, now: wed, calendar: cal), 1, "未达标（47/48）还差一次 → 只生成一条，不按缺的天数生成")
     // 达标暂停期间不算欠账：调高目标后不补暂停期间的周期
     db = Database(projects: [habit(.daily, through: d("2026-08-16"), target: 48, done: 48)])
     generateHabitInstances(in: &db, now: wed, calendar: cal)
@@ -2165,7 +2165,7 @@ do {
     func at(_ day: Date, hour: Int) -> Date { cal.date(byAdding: .hour, value: hour, to: day)! }
     func make(_ c: Cadence, target: Int? = 7, step: Int? = nil, now: Date = wed) -> (Database, UUID) {
         var g = Database()
-        guard case .success(let id) = createProject(title: "论文", cadence: c, targetCount: target, stepSize: step,
+        guard case .success(let id) = createProject(title: "读书", cadence: c, targetCount: target, stepSize: step,
                                                     now: now, calendar: cal, in: &g) else { fatalError() }
         return (g, id)
     }
@@ -2312,7 +2312,7 @@ do {
 
     // 删除已完成且关联项目的任务：计数和上次推进都不动
     var pdb = Database()
-    guard case .success(let qid) = createProject(title: "论文", cadence: .irregular, targetCount: 10, stepSize: 2,
+    guard case .success(let qid) = createProject(title: "读书", cadence: .irregular, targetCount: 10, stepSize: 2,
                                                  firstStep: "读摘要", now: wed, calendar: cal, in: &pdb) else { fatalError() }
     let step = pdb.tasks[0].id
     toggleTaskCompletion(step, in: &pdb, at: at(wed, hour: 9), calendar: cal)
@@ -2752,6 +2752,341 @@ do {
     done = c.focusArrived()
     T.expect(done?.actions, [99], "M3：焦点到位后才执行打开表单")
     T.expect(done?.apply == nil, true, "M3：编辑中的草稿不写库（不会用旧标题覆盖项目改名）")
+}
+
+// ===== 删除 / 跳过可撤销 =====
+do {
+    func mk() -> (Database, Project) {
+        var d = Database()
+        guard case .success = createProject(title: "读书", cadence: .irregular, targetCount: 10, stepSize: 2,
+                                            firstStep: "读摘要", now: Date(timeIntervalSince1970: 1_700_000_000),
+                                            calendar: Calendar(identifier: .gregorian), in: &d) else { fatalError() }
+        return (d, d.projects[0])
+    }
+    let day = Date(timeIntervalSince1970: 1_700_000_000)
+    func full(_ t: String) -> TaskItem {
+        TaskItem(title: t, quadrant: .urgentImportant, plannedDate: day, timeSlot: "9:00–11:00",
+                 projectID: nil, completedAt: nil, isHabitInstance: nil, countedDelta: nil)
+    }
+    // U1 删除后恢复 → 整库相等
+    var db = Database(tasks: [full("a"), full("b"), full("c"), full("d")])
+    var before = db
+    let bid = db.tasks[1].id
+    var rm = deleteTaskUndoable(bid, in: &db)
+    T.expect(rm, RemovedTask?.some(RemovedTask(task: before.tasks[1], index: 1)), "U1：删除返回被删任务和原下标")
+    T.expect(db.tasks.count, 3, "U1：删除后少一条")
+    T.expect(restoreTask(rm!, in: &db), true, "U1：恢复成功")
+    T.expect(db == before, true, "U1：删除后恢复，整库与删除前完全相等")
+    T.expect(idsUnique(db), true, "U1：id 唯一")
+
+    // U2 删到末位 / 首位
+    db = before
+    rm = deleteTaskUndoable(db.tasks[0].id, in: &db); restoreTask(rm!, in: &db)
+    T.expect(db == before, true, "U2：删首位再恢复相等")
+    rm = deleteTaskUndoable(db.tasks[3].id, in: &db); restoreTask(rm!, in: &db)
+    T.expect(db == before, true, "U2：删末位再恢复相等")
+
+    // U3 被拒的删除不给撤销
+    var hdb = Database(tasks: [TaskItem(title: "h", isHabitInstance: true)])
+    T.expect(deleteTaskUndoable(hdb.tasks[0].id, in: &hdb) == nil, true, "U3：习惯实例不能删，无撤销记录")
+    T.expect(deleteTaskUndoable(UUID(), in: &db) == nil, true, "U3：id 不存在无撤销记录")
+    T.expect(db == before, true, "U3：被拒后 db 不变")
+
+    // U4 跳过后恢复（带项目与游标）整库相等，且游标没动
+    var (pdb, proj) = mk()
+    pdb.projects[0].habitGeneratedThrough = day
+    pdb.tasks.insert(TaskItem(title: "x"), at: 0)
+    pdb.tasks.append(TaskItem(title: "inst", plannedDate: day, projectID: proj.id, isHabitInstance: true))
+    pdb.tasks.append(TaskItem(title: "y"))
+    before = pdb
+    let iid = pdb.tasks[2].id
+    let sk = skipHabitInstanceUndoable(iid, in: &pdb)
+    T.expect(sk?.index, Int?.some(2), "U4：跳过返回原下标")
+    T.expect(pdb.projects == before.projects, true, "U4：跳过不动项目（含游标、计数）")
+    restoreTask(sk!, in: &pdb)
+    T.expect(pdb == before, true, "U4：跳过后恢复，整库相等")
+    T.expect(pdb.projects[0].habitGeneratedThrough, Date?.some(day), "U4：游标仍是原值")
+    T.expect(idsUnique(pdb), true, "U4：id 唯一")
+    // 跳过之后"生成习惯实例"补不出重复（去重靠游标）
+    var gen = Database()
+    var cal = Calendar(identifier: .gregorian); cal.firstWeekday = 2
+    guard case .success = createProject(title: "背单词", cadence: .daily, targetCount: nil, stepSize: 1, firstStep: nil,
+                                        now: day, calendar: cal, in: &gen) else { fatalError() }
+    generateHabitInstances(in: &gen, now: day, calendar: cal)
+    let gBefore = gen
+    if let inst = gen.tasks.first(where: { $0.isHabitInstance == true }) {
+        let r = skipHabitInstanceUndoable(inst.id, in: &gen)
+        generateHabitInstances(in: &gen, now: day, calendar: cal)
+        T.expect(gen.tasks.count, gBefore.tasks.count - 1, "U4：跳过后同周期不会补出新实例")
+        restoreTask(r!, in: &gen)
+        T.expect(gen == gBefore, true, "U4：跳过 + 重新生成 + 恢复 = 原库，无重复")
+    } else { T.expect(false, true, "U4：应有习惯实例") }
+
+    // U5 下标越界 → 末尾
+    db = Database(tasks: [full("a"), full("b")])
+    let ghost = RemovedTask(task: full("z"), index: 99)
+    T.expect(restoreTask(ghost, in: &db), true, "U5：越界恢复成功")
+    T.expect(db.tasks.map(\.title), ["a", "b", "z"], "U5：越界放末尾")
+    let neg = RemovedTask(task: full("n"), index: -3)
+    restoreTask(neg, in: &db)
+    T.expect(db.tasks.first?.title, String?.some("n"), "U5：负下标夹到 0")
+
+    // U6 同 id 已存在 → 无效
+    db = Database(tasks: [full("a"), full("b")])
+    let again = RemovedTask(task: db.tasks[0], index: 1)
+    let snap0 = db
+    T.expect(restoreTask(again, in: &db), false, "U6：同 id 已在库里 → false")
+    T.expect(db == snap0, true, "U6：db 不变")
+    rm = deleteTaskUndoable(db.tasks[0].id, in: &db)
+    restoreTask(rm!, in: &db)
+    T.expect(restoreTask(rm!, in: &db), false, "U6：恢复两次，第二次无效")
+    T.expect(db.tasks.count, 2, "U6：没有重复")
+    T.expect(idsUnique(db), true, "U6：id 唯一")
+
+    // U7 已完成的关联任务：删后恢复，计数 / 推进 / countedDelta 都不变
+    var cdb = Database()
+    guard case .success = createProject(title: "读书", cadence: .irregular, targetCount: 10, stepSize: 2,
+                                        firstStep: "读摘要", now: day, calendar: cal, in: &cdb) else { fatalError() }
+    let step = cdb.tasks[0].id
+    toggleTaskCompletion(step, in: &cdb, at: day, calendar: cal)
+    let done = cdb
+    T.expect(done.projects[0].doneCount, Int?.some(2), "U7：准备：计数 2")
+    let r7 = deleteTaskUndoable(step, in: &cdb)
+    T.expect(cdb.projects[0].doneCount, Int?.some(2), "U7：删除后计数仍 2")
+    restoreTask(r7!, in: &cdb)
+    T.expect(cdb.projects[0].doneCount, Int?.some(2), "U7：恢复后计数不变")
+    T.expect(cdb == done, true, "U7：整库相等（completedAt / countedDelta 回来了）")
+    T.expect(cdb.tasks[0].countedDelta, Int?.some(2), "U7：countedDelta 回来")
+    toggleTaskCompletion(step, in: &cdb, at: day, calendar: cal)   // 再取消打勾仍能按原量回滚
+    T.expect(cdb.projects[0].doneCount, Int?.some(0), "U7：恢复后取消打勾，计数按原量回滚")
+
+    // U8 中间穿插别的操作：删完又加了一条，恢复后回到原下标、新任务仍在
+    db = Database(tasks: [full("a"), full("b"), full("c")])
+    let r8 = deleteTaskUndoable(db.tasks[1].id, in: &db)
+    db.tasks.append(full("new"))
+    restoreTask(r8!, in: &db)
+    T.expect(db.tasks.map(\.title), ["a", "b", "c", "new"], "U8：被删的回到原下标，新任务仍在")
+    T.expect(idsUnique(db), true, "U8：id 唯一")
+    // 穿插：又删了前面一条，原下标 +1 仍可用（放到当时下标处，不崩）
+    db = Database(tasks: [full("a"), full("b"), full("c")])
+    let r9 = deleteTaskUndoable(db.tasks[2].id, in: &db)
+    _ = deleteTaskUndoable(db.tasks[0].id, in: &db)
+    restoreTask(r9!, in: &db)
+    T.expect(db.tasks.map(\.title), ["b", "c"], "U8：原下标越界（期间删了别的）→ 末尾")
+    T.expect(idsUnique(db), true, "U8b：id 唯一")
+}
+
+// —— 数量制习惯：已完成 + 未完成的实例够总数就停——
+do {
+    var cal = Calendar(identifier: .gregorian)
+    cal.firstWeekday = 2
+    cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    let d0 = cal.date(from: DateComponents(year: 2026, month: 10, day: 19, hour: 12))!
+    func plus(_ n: Int) -> Date { cal.date(byAdding: .day, value: n, to: d0)! }
+    func open(_ db: Database) -> [TaskItem] { db.tasks.filter { $0.isHabitInstance == true && !$0.isDone } }
+    func make(target: Int?, step: Int? = nil, cadence: Cadence = .daily) -> Database {
+        var db = Database()
+        _ = createProject(title: "学音标", cadence: cadence, targetCount: target, stepSize: step,
+                          now: d0, calendar: cal, in: &db)
+        return db
+    }
+
+    // C1 逐日生成、一条不勾：到 21 条就停
+    var db = make(target: 21)
+    for n in 1...43 { generateHabitInstances(in: &db, now: plus(n), calendar: cal) }
+    T.expect(open(db).count, 21, "C1：欠满 21 条就不再加")
+    T.expect(open(db).last?.plannedDate, cal.startOfDay(for: plus(20)), "C1：最后一条是第 21 天")
+
+    // C2 app 43 天没开、一次补：结果与逐日一致
+    var once = make(target: 21)
+    generateHabitInstances(in: &once, now: plus(43), calendar: cal)
+    T.expect(open(once).map(\.plannedDate), open(db).map(\.plannedDate), "C2：一次补与逐日生成一致")
+    T.expect(once.projects[0].habitGeneratedThrough, db.projects[0].habitGeneratedThrough, "C2：游标一致")
+
+    // C3 封顶期间打勾：计数 +1、欠账 -1，合计不变，不补新的；全勾完正好达标、没有剩余
+    for n in 0..<21 {
+        toggleTaskCompletion(open(db)[0].id, in: &db, at: plus(43), calendar: cal)
+        generateHabitInstances(in: &db, now: plus(44 + n), calendar: cal)
+        T.expect(open(db).count, 20 - n, "C3：勾第 \(n + 1) 条后不补新的")
+    }
+    T.expect(db.projects[0].doneCount, Int?.some(21), "C3：勾完正好 21")
+
+    // C4 达标后取消一条：它自己变回待办，不再另外冒一条
+    let last = db.tasks.last(where: { $0.isDone })!
+    toggleTaskCompletion(last.id, in: &db, at: plus(70), calendar: cal)
+    generateHabitInstances(in: &db, now: plus(70), calendar: cal)
+    T.expect(open(db).map(\.id), [last.id], "C4：取消打勾只回来它自己")
+
+    // C5 封顶后跳过一条欠账：腾出一个名额，只补当期一条，不补封顶期间的
+    skipHabitInstance(open(once)[0].id, in: &once)
+    T.expect(generateHabitInstances(in: &once, now: plus(43), calendar: cal), 1, "C5：跳过后补一条")
+    T.expect(open(once).last?.plannedDate, cal.startOfDay(for: plus(43)), "C5：补的是当天，不是封顶期间某天")
+    T.expect(generateHabitInstances(in: &once, now: plus(44), calendar: cal), 0, "C5：又满了，第二天不加")
+
+    // C6 每次 +N：按还差几次算（总数 10、每次 4 → 3 次）
+    var st = make(target: 10, step: 4)
+    generateHabitInstances(in: &st, now: plus(30), calendar: cal)
+    T.expect(open(st).count, 3, "C6：10 / 每次 4 → 最多 3 条")
+
+    // C7 调高总数：恢复生成，只从当期开始，不补封顶期间
+    var up = make(target: 3)
+    generateHabitInstances(in: &up, now: plus(5), calendar: cal)
+    T.expect(open(up).count, 3, "C7：准备：欠满 3 条")
+    setProjectTargetCount(10, projectID: up.projects[0].id, now: plus(20), calendar: cal, in: &up)
+    T.expect(open(up).count, 4, "C7：调高后只多当期一条")
+    T.expect(open(up).last?.plannedDate, cal.startOfDay(for: plus(20)), "C7：多的是当期")
+
+    // C8 已经超出的老数据：不再加，也不删用户的
+    var old = make(target: 2)
+    for n in 1...5 {
+        old.tasks.append(TaskItem(title: "学音标", quadrant: .importantNotUrgent,
+                                  plannedDate: cal.startOfDay(for: plus(n)),
+                                  projectID: old.projects[0].id, isHabitInstance: true))
+    }
+    T.expect(generateHabitInstances(in: &old, now: plus(9), calendar: cal), 0, "C8：超出的老数据不再加")
+    T.expect(open(old).count, 6, "C8：已有的一条不删")
+
+    // C9 没有总数的习惯不封顶；每周同样封顶
+    var free = make(target: nil)
+    generateHabitInstances(in: &free, now: plus(43), calendar: cal)
+    T.expect(open(free).count, 44, "C9：没有总数 → 欠的都留着")
+    var wk = make(target: 2, cadence: .weekly)
+    generateHabitInstances(in: &wk, now: plus(43), calendar: cal)
+    T.expect(open(wk).count, 2, "C9：每周也封顶")
+
+    // C10 别的项目的实例、非实例任务不占名额
+    var two = make(target: 2)
+    _ = createProject(title: "读书", cadence: .daily, targetCount: 50, now: d0, calendar: cal, in: &two)
+    two.tasks.append(TaskItem(title: "手写", plannedDate: d0, projectID: two.projects[0].id))
+    generateHabitInstances(in: &two, now: plus(9), calendar: cal)
+    T.expect(open(two).filter { $0.projectID == two.projects[0].id }.count, 2, "C10：各算各的")
+    T.expect(open(two).filter { $0.projectID == two.projects[1].id }.count, 10, "C10：另一个项目不受影响")
+}
+
+// —— 桌面小组件：请求收件箱、应用、快照 ——
+do {
+    var cal = Calendar(identifier: .gregorian)
+    cal.firstWeekday = 2
+    cal.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 10))!
+    let today = cal.startOfDay(for: now)
+    func day(_ n: Int) -> Date { cal.date(byAdding: .day, value: n, to: today)! }
+    func task(_ title: String, _ q: Quadrant?, _ planned: Int = 0, done: Date? = nil) -> TaskItem {
+        TaskItem(title: title, quadrant: q, plannedDate: day(planned), completedAt: done)
+    }
+
+    // W1 收件箱：目录不存在 → 空；提交后按点击顺序读回；读不懂的也列出来；删除后清空
+    let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("widget-\(UUID().uuidString)")
+    let inbox = WidgetInbox(dataDirectory: dir)
+    T.expect(inbox.pending().count, 0, "W1：目录还没建时为空，不崩")
+    try inbox.create(); try inbox.create()
+    let r2 = WidgetToggleRequest(taskID: UUID(), done: true, at: now.addingTimeInterval(0.25))
+    let r1 = WidgetToggleRequest(taskID: UUID(), done: false, at: now)
+    try inbox.submit(r2); try inbox.submit(r1)
+    T.expect(inbox.pending().map(\.request), [r1, r2], "W1：按点击时刻排序，内容一致（毫秒不丢）")
+    try Data("坏的".utf8).write(to: inbox.directory.appendingPathComponent("zzz.json"))
+    try Data("x".utf8).write(to: inbox.directory.appendingPathComponent("note.txt"))
+    T.expect(inbox.pending().map(\.request), [r1, r2, nil], "W1：读不懂的请求为 nil；非 json 不理会")
+    inbox.remove(inbox.pending().map(\.url))
+    T.expect(inbox.pending().count, 0, "W1：处理完删掉")
+    try FileManager.default.removeItem(at: dir)
+
+    // W2 应用：目标状态、幂等、时刻、未知任务
+    var db = Database(tasks: [task("a", .urgentImportant), task("b", nil, 0, done: now)])
+    let a = db.tasks[0].id, b = db.tasks[1].id
+    let clicked = now.addingTimeInterval(-30)
+    let on = WidgetToggleRequest(taskID: a, done: true, at: clicked)
+    T.expect(applyWidgetRequests([on], to: &db, now: now, calendar: cal), 1, "W2：打勾生效")
+    T.expect(db.tasks[0].completedAt, Date?.some(clicked), "W2：完成时间是点下去那一刻")
+    let before = db
+    T.expect(applyWidgetRequests([on], to: &db, now: now, calendar: cal), 0, "W2：同一请求再来一次无效")
+    T.expect(db == before, true, "W2：库不变（没有被切换回去）")
+    T.expect(applyWidgetRequests([.init(taskID: UUID(), done: true, at: now)], to: &db, now: now, calendar: cal), 0,
+             "W2：任务已删 → 跳过")
+    applyWidgetRequests([.init(taskID: b, done: false, at: now)], to: &db, now: now, calendar: cal)
+    T.expect(db.tasks[1].isDone, false, "W2：取消打勾")
+    applyWidgetRequests([.init(taskID: b, done: true, at: now.addingTimeInterval(9999))], to: &db, now: now, calendar: cal)
+    T.expect(db.tasks[1].completedAt, Date?.some(now), "W2：未来时刻按现在算")
+    T.expect(applyWidgetRequests([.init(taskID: a, done: false, at: now), .init(taskID: a, done: true, at: now)],
+                                 to: &db, now: now, calendar: cal), 2, "W2：连点按顺序应用")
+
+    // W3 数量制项目：小组件打勾照样计数，再取消照样回滚
+    var pdb = Database()
+    _ = createProject(title: "学音标", cadence: .daily, targetCount: 21, now: now, calendar: cal, in: &pdb)
+    let inst = pdb.tasks[0].id
+    applyWidgetRequests([.init(taskID: inst, done: true, at: now)], to: &pdb, now: now, calendar: cal)
+    T.expect(pdb.projects[0].doneCount, Int?.some(1), "W3：计数 +1")
+    applyWidgetRequests([.init(taskID: inst, done: false, at: now)], to: &pdb, now: now, calendar: cal)
+    T.expect(pdb.projects[0].doneCount, Int?.some(0), "W3：取消回滚")
+
+    // W4 分组：顺序同面板，空组不出现，只有今天（含逾期），数字与菜单栏一致
+    db = Database(tasks: [task("未归类", nil), task("逾期", .neither, -3), task("明天", .urgentImportant, 1),
+                          task("甲", .importantNotUrgent), task("乙", .urgentImportant), task("丙", .urgentImportant),
+                          task("早完成", .urgentImportant, 0, done: now.addingTimeInterval(-3600))])
+    var s = widgetSnapshot(of: db, now: now, calendar: cal)
+    T.expect(s.groups.map(\.title), ["紧急 · 重要", "重要 · 不紧急", "都不", "未归类"], "W4：分组顺序，空组不出现")
+    T.expect(s.groups[0].rows.map(\.title), ["乙", "丙"], "W4：组内保持用户排的顺序；明天的、早完成的不出现")
+    T.expect(s.unfinishedCount, db.unfinishedTodayCount(now: now, calendar: cal), "W4：总数与菜单栏一致")
+    T.expect(s.groups.map(\.count).reduce(0, +), s.unfinishedCount, "W4：各组之和 = 总数")
+    T.expect(s.nextChange, Date?.none, "W4：没有刚完成的 → 不需要提前刷新")
+
+    // W5 刚完成的留 60 秒可以反悔，不计入数量；到点消失
+    let done = now.addingTimeInterval(-20)
+    db.tasks[4].completedAt = done
+    s = widgetSnapshot(of: db, now: now, calendar: cal)
+    T.expect(s.groups[0].rows.map(\.isDone), [true, false], "W5：刚完成的留在原位")
+    T.expect(s.groups[0].count, 1, "W5：不计入未完成")
+    T.expect(s.nextChange, Date?.some(done.addingTimeInterval(60)), "W5：到点刷新")
+    s = widgetSnapshot(of: db, now: done.addingTimeInterval(60), calendar: cal)
+    T.expect(s.groups[0].rows.map(\.title), ["丙"], "W5：60 秒后收起")
+    var only = Database(tasks: [task("唯一", .neither, 0, done: done)])
+    T.expect(widgetSnapshot(of: only, now: now, calendar: cal).groups.map(\.count), [0], "W5：组里只剩刚完成的也先留着")
+    only.tasks[0].plannedDate = day(3)
+    T.expect(widgetSnapshot(of: only, now: now, calendar: cal).groups.count, 0, "W5：计划在以后的，完成了也不冒出来")
+
+    // W6 习惯欠账只占一行：显示最近一期 +「另欠 N 条」，数量仍是全部
+    var hdb = Database()
+    _ = createProject(title: "学音标", cadence: .daily, targetCount: 21, now: day(-3), calendar: cal, in: &hdb)
+    generateHabitInstances(in: &hdb, now: now, calendar: cal)
+    s = widgetSnapshot(of: hdb, now: now, calendar: cal)
+    T.expect(s.groups[0].rows.count, 1, "W6：四条折成一行")
+    T.expect(s.groups[0].count, 4, "W6：数量仍是 4")
+    T.expect(s.groups[0].rows[0].id, hdb.tasks.last!.id, "W6：显示的是当期那条")
+    T.expect(s.groups[0].rows[0].subtitle, String?.some("每天 · 0/21 · 另欠 3 条"), "W6：副行")
+    T.expect(s.groups[0].rows[0].isOverdue, true, "W6：有欠账 → 橙色")
+    toggleTaskCompletion(hdb.tasks.last!.id, in: &hdb, at: now, calendar: cal)
+    s = widgetSnapshot(of: hdb, now: now, calendar: cal)
+    T.expect(s.groups[0].rows.map(\.isDone), [false, true], "W6：勾掉当期后，下一条欠账顶上来，刚完成的还在")
+
+    // W7 长期项目：只有在跑的；数量制 / 百分比；达标不算停滞
+    hdb.projects.append(Project(title: "百分比", progress: 40))
+    hdb.projects.append(Project(title: "归档的", isActive: false))
+    hdb.projects.append(Project(title: "达标", lastProgressedAt: day(-90), targetCount: 3, doneCount: 3))
+    hdb.projects.append(Project(title: "停滞", lastProgressedAt: day(-90)))
+    s = widgetSnapshot(of: hdb, now: now, calendar: cal)
+    T.expect(s.projects.map(\.title), ["学音标", "百分比", "停滞", "达标"], "W7：归档的不出现，达标的排最后，其余保持原顺序")
+    T.expect(s.projects.map(\.label), ["1 / 21", "40%", "0%", "3 / 3"], "W7：进度文字")
+    T.expect(s.projects.map(\.isReached), [false, false, false, true], "W7：达标")
+    T.expect(s.projects.map(\.isStale), [false, false, true, false], "W7：停滞")
+    let noTotal = Database(projects: [Project(title: "健身", cadence: .weekly), Project(title: "读书", cadence: .daily),
+                                      Project(title: "写书", progress: 30, cadence: .irregular)])
+    let np = widgetSnapshot(of: noTotal, now: now, calendar: cal).projects
+    T.expect(np.map(\.label), ["每周", "每天", "30%"], "W7：没有总数的习惯写节奏，不写 0%；不定节奏仍写百分比")
+    T.expect(np.map(\.fraction), [nil, nil, 0.3], "W7：没有总数的习惯不画进度条")
+
+    // W8 裁剪：每组先保一行，再轮流加；没显示的记数
+    db = Database(tasks: (1...5).map { task("甲\($0)", .urgentImportant) }
+                  + (1...3).map { task("乙\($0)", .importantNotUrgent) } + [task("丙", nil)])
+    s = widgetSnapshot(of: db, now: now, calendar: cal)
+    let t4 = s.trimmed(rows: 4, projects: 0)
+    T.expect(t4.groups.map { $0.rows.count }, [2, 1, 1], "W8：4 行 → 2/1/1")
+    T.expect(t4.groups.map(\.hiddenCount), [3, 2, 0], "W8：没显示的条数")
+    T.expect(t4.groups.map(\.count), [5, 3, 1], "W8：总数不变")
+    T.expect(s.trimmed(rows: 99, projects: 9), s, "W8：放得下就原样")
+    T.expect(s.trimmed(rows: 0, projects: 0).rowCount, 0, "W8：0 行不崩")
+    let tp = widgetSnapshot(of: hdb, now: now, calendar: cal).trimmed(rows: 9, projects: 3)
+    T.expect(tp.projects.count, 3, "W8：项目裁到 3 个")
+    T.expect(tp.hiddenProjectCount, 1, "W8：还有 1 个没显示")
 }
 
 T.report()

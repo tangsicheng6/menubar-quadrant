@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Carbon.HIToolbox
+import QuadrantCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -11,6 +12,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// 跨天 / 唤醒的监听 token。只在 applicationDidFinishLaunching 里注册一次；
     /// app 生命周期内不会注销（AppDelegate 与进程同寿），所以没有重复注册 / 泄漏问题。
     private var habitObservers: [NSObjectProtocol] = []
+    private let widgetBridge = WidgetBridge()
+    /// 点小组件把 app 拉起来时，打开面板的请求可能先于启动完成到达
+    private var launched = false
+    private var openPanelAfterLaunch = false
 
     func applicationDidFinishLaunching(_ n: Notification) {
         // 先建主菜单：没有它，输入框里 ⌘V / ⌘C / ⌘X / ⌘A / ⌘Z 全部失效（见 MainMenu.swift）
@@ -19,12 +24,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // 新增/完成任务都会走 persist()；这里让菜单栏数字跟着立刻刷新，
         // 不用等下次打开面板。见 AppState.onPersist 的注释，说明了为什么
         // 用这个闭包而不是订阅 $db 的 Combine 发布。
-        state.onPersist = { [weak self] in self?.refreshIcon() }
+        state.onPersist = { [weak self] in
+            self?.refreshIcon()
+            self?.widgetBridge.reloadSoon()
+        }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.target = self
         statusItem.button?.action = #selector(toggle)
-        // 左键开/关面板，右键（或 Control+点击）弹出只有「退出」的小菜单——
+        // 左键开/关面板，右键（或 Control+点击）弹出小菜单（开机自启、退出）——
         // 菜单栏 app 没有 Dock 图标，这是用户唯一能正常退出它的地方
         statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         refreshIcon()
@@ -46,6 +54,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         // 生成了会 persist → 刷新菜单栏图标），之后靠跨天 / 唤醒 / 每次开面板三个时机补。
         state.generateHabits()
         observeHabitTriggers()
+
+        // 桌面小组件：先补处理 app 没开期间打的勾，再开始监听
+        widgetBridge.start { [weak self] requests in self?.state.applyWidgetToggles(requests) }
+        widgetBridge.reloadSoon()
+
+        launched = true
+        if openPanelAfterLaunch { openPanelOnNextTurn() }
+    }
+
+    /// 点桌面小组件（打勾圆点以外的地方）→ 打开面板。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.contains(where: { $0.scheme == WidgetLink.scheme }) else { return }
+        if launched { openPanel() } else { openPanelAfterLaunch = true }
+    }
+
+    /// 刚启动时菜单栏图标还没排好位置，这时弹面板会弹到屏幕角上，等一小会儿。
+    private func openPanelOnNextTurn() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.openPanel() }
     }
 
     /// 跨天（午夜）和从睡眠唤醒两个时机。Mac 合盖过夜很常见：睡眠期间不会发
@@ -59,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 guard let self else { return }
                 self.state.generateHabits()
                 self.refreshIcon()                          // 跨天后"今天"的口径变了
+                self.widgetBridge.drain()
+                self.widgetBridge.reloadSoon()
             }
         }
         habitObservers.append(NotificationCenter.default.addObserver(
@@ -73,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         state.closeProjectForm(refocus: false)   // 面板已关，不聚焦
         state.discardTaskEdit()                  // 行内编辑草稿同理：丢弃、不聚焦
+        state.discardUndo()                      // 撤销槽位作废
         state.archivedExpanded = false           // 下次打开从在跑的列表开始，别停在已归档列表
     }
 
@@ -143,19 +172,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc func toggle() {
         if let event = NSApp.currentEvent,
            event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            showQuitMenu()
+            showStatusMenu()
             return
         }
         if popover.isShown { popover.performClose(nil) } else { openPanel() }
     }
 
-    /// 右键菜单：只有一项「退出四象限」。不绑定 ⌘Q——用户在别的 app 里按 ⌘Q 时
+    /// 右键菜单：「开机自动启动」（打勾 = 已开）和「退出四象限」。不绑定 ⌘Q——用户在别的 app 里按 ⌘Q 时
     /// 如果面板恰好是 key window，不该把这个常驻 app 一起关掉。
     /// 显示方式：临时把菜单挂到 statusItem 上再模拟一次点击，系统会把菜单弹在图标下方；
     /// 弹完立刻摘掉，否则之后左键也会弹菜单、不再开面板。
-    private func showQuitMenu() {
+    private func showStatusMenu() {
         if popover.isShown { popover.performClose(nil) }
         let menu = NSMenu()
+        let login = NSMenuItem(title: "开机自动启动",
+                               action: #selector(toggleLoginItem), keyEquivalent: "")
+        login.target = self
+        login.state = LoginItem.isOn ? .on : .off       // 每次弹出都重新问系统
+        menu.addItem(login)
+        menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出四象限",
                               action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
         quit.target = NSApp
@@ -164,4 +199,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
     }
+
+    @objc private func toggleLoginItem() { LoginItem.toggle() }
 }

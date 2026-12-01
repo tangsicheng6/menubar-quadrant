@@ -347,7 +347,7 @@ private func reopenCurrentPeriodIfMissing(at i: Int, in db: inout Database,
                                           now: Date, calendar: Calendar) {
     let p = db.projects[i]
     let cadence = p.effectiveCadence
-    guard cadence.isHabit, p.isActive, !p.isTargetReached,
+    guard cadence.isHabit, !isHabitPaused(at: i, in: db),
           let through = p.habitGeneratedThrough else { return }
     let current = habitPeriodStart(of: now, cadence: cadence, calendar: calendar)
     guard habitPeriodStart(of: through, cadence: cadence, calendar: calendar) == current else { return }

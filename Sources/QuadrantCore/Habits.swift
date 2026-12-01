@@ -18,6 +18,10 @@ import Foundation
 // 3. **绝不追溯到项目建立之前。** 起点取 `habitGeneratedThrough` 的下一期；没有
 //    就取 `createdAt` 所在周期；两者都没有（旧项目刚被改成习惯型）只从当前周期开始。
 //    有 `createdAt` 时，无论游标指到哪，起点都不早于 `createdAt` 所在周期。
+//
+// 4. **数量制项目：已完成 + 未完成的实例够总数就停。** 「堆积」是欠多少留多少，但总共只要
+//    21 次的事，欠满 21 条就没有第 22 次可欠了。不能只看 `doneCount`：一条没勾时它不会涨，
+//    会一直堆下去。见 `habitSlotsRemaining`。没有总数的习惯不封顶。
 
 /// 一个日期所属周期的起点：daily = 当天 0 点；weekly = 所在周的第一天 0 点
 /// （跟 `calendar.firstWeekday` 一致，`AppState` 配的是周一，与 `Scheduling.swift` 同口径）。
@@ -40,7 +44,7 @@ func shiftedPeriodStart(_ start: Date, by value: Int, cadence: Cadence,
     return snapped < start ? snapped : raw
 }
 
-/// 给所有「活跃 + daily/weekly + 未达标」的项目补齐缺的周期实例，返回生成了几条。
+/// 给所有「活跃 + daily/weekly + 还有名额」的项目补齐缺的周期实例，返回生成了几条。
 /// 幂等：同一周期内跑任意多次，结果一样。调用时机（启动、唤出面板、跨天）由界面层决定。
 @discardableResult
 public func generateHabitInstances(in db: inout Database, now: Date,
@@ -52,7 +56,25 @@ public func generateHabitInstances(in db: inout Database, now: Date,
     return total
 }
 
-/// 暂停（归档 / 已达标 / 改节奏）期间不是欠账：把游标推到「当前周期的前一期」，
+/// 数量制项目还能再生成几条：还差几次（按 stepSize 进一）减去已经摆在那里没做的实例。
+/// nil = 没有总数，不封顶。最小 0——已经超出的老数据不再加，但也**不删**用户已有的。
+/// 每打一个勾，「还差」与「没做的」同时少一，名额不变，所以勾掉欠账不会引出新的。
+/// 跳过 / 删除一条会腾出一个名额（那次没做，总数还没满），下次生成时补当期的。
+func habitSlotsRemaining(at i: Int, in db: Database) -> Int? {
+    let p = db.projects[i]
+    guard let target = p.targetCount else { return nil }
+    let missing = max(target - p.effectiveDoneCount, 0)
+    let step = p.effectiveStepSize
+    let needed = missing / step + (missing % step == 0 ? 0 : 1)
+    return max(needed - unfinishedHabitInstanceCount(projectID: p.id, in: db), 0)
+}
+
+/// 此刻不该再生成：归档，或名额用完（已达标是它的特例：还差 0 次）。
+func isHabitPaused(at i: Int, in db: Database) -> Bool {
+    !db.projects[i].isActive || habitSlotsRemaining(at: i, in: db) == 0
+}
+
+/// 暂停（归档 / 名额用完 / 改节奏）期间不是欠账：把游标推到「当前周期的前一期」，
 /// 只往前推、不倒退。停在前一期（而不是当前周期）是为了恢复当天仍会生成当期那条。
 func advanceHabitCursorPastPause(at i: Int, in db: inout Database,
                                  now: Date, calendar: Calendar) {
@@ -64,15 +86,14 @@ func advanceHabitCursorPastPause(at i: Int, in db: inout Database,
     db.projects[i].habitGeneratedThrough = prev
 }
 
-/// 项目此刻处于暂停（归档 / 已达标）时，先把游标推过暂停期。
+/// 项目此刻处于暂停（归档 / 名额用完）时，先把游标推过暂停期。
 ///
 /// **必须在任何可能让项目恢复生成的修改之前调用**：取消归档、调高目标、清除目标、
 /// 调低计数、取消打勾致退回未达标。游标原本只在生成器运行时推进；若暂停期间生成器一次
 /// 都没跑（app 没开 / 界面层没触发），恢复时就会一次补出整个暂停期。在每个"恢复入口"
 /// 都守一道，不依赖达标那一刻的状态，也不依赖生成器跑过没有。
 func advanceHabitCursorIfPaused(at i: Int, in db: inout Database, now: Date, calendar: Calendar) {
-    let p = db.projects[i]
-    guard !p.isActive || p.isTargetReached else { return }
+    guard isHabitPaused(at: i, in: db) else { return }
     advanceHabitCursorPastPause(at: i, in: &db, now: now, calendar: calendar)
 }
 
@@ -91,10 +112,10 @@ func generateHabitInstances(forProjectAt i: Int, in db: inout Database,
 
     let current = habitPeriodStart(of: now, cadence: cadence, calendar: calendar)
 
-    // 归档 / 数量制已达标：不生成。同时把游标推到"当前周期的前一期"——
+    // 归档 / 名额用完（已达标，或已完成 + 没做的够总数了）：不生成。同时把游标推到"当前周期的前一期"——
     // 暂停期间不是欠账，否则取消归档（或调高目标）时会一次性补出暂停期间的
     // 全部周期。游标只往前推，不倒退；停在前一期，保证恢复当天仍会生成当期。
-    guard p.isActive, !p.isTargetReached else {
+    guard !isHabitPaused(at: i, in: db) else {
         advanceHabitCursorPastPause(at: i, in: &db, now: now, calendar: calendar)
         return 0
     }
@@ -118,15 +139,23 @@ func generateHabitInstances(forProjectAt i: Int, in db: inout Database,
                                          cadence: cadence, calendar: calendar)
     if cursor < windowStart { cursor = windowStart }
 
+    // 名额不够补满时先补早的——跟"逐日生成、满了就停"的结果一致，不取决于 app 哪天开过
+    let slots = habitSlotsRemaining(at: i, in: db) ?? Int.max
     var made = 0
-    while cursor <= current {
+    var last = current
+    while cursor <= current, made < slots {
+        last = cursor
         db.tasks.append(TaskItem(title: p.title, quadrant: .importantNotUrgent,
                                  plannedDate: cursor, projectID: p.id,
                                  isHabitInstance: true))
         made += 1
         cursor = shiftedPeriodStart(cursor, by: 1, cadence: cadence, calendar: calendar)
     }
-    if made > 0 { db.projects[i].habitGeneratedThrough = current }
+    if made > 0 { db.projects[i].habitGeneratedThrough = last }
+    // 补到一半名额用完：剩下的周期属于暂停期，不是欠账
+    if last < current {
+        advanceHabitCursorPastPause(at: i, in: &db, now: now, calendar: calendar)
+    }
     return made
 }
 

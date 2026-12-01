@@ -218,41 +218,94 @@ private struct CompletionDot: View {
     }
 }
 
-struct ProjectRow: View {
+/// 长期项目的一行：左边名字 + 状态 + 进度条，右边固定一个上了色的「管理」按钮。
+/// 按钮左键点、整行右键，弹出的是同一份菜单：只有右键的话，没有边界的一行字很难看出该点哪里。
+/// **只有要点的地方上色**，行与行之间用细线分隔。
+struct ProjectRow<MenuItems: View>: View {
     let project: Project
     /// 来自 `progressState(for:now:calendar:)`——阈值按项目自己的节奏取（daily 2 / weekly 8 / 不定 14），
     /// 界面不自己写死天数。
     let state: ProgressState
+    @ViewBuilder let menu: () -> MenuItems
+
+    @State private var hovering = false
+
+    private var reached: Bool { project.isTargetReached }
+    private var status: (String, Color) { reached ? ("已完成", .green) : progressText(state) }
 
     var body: some View {
-        let reached = project.isTargetReached
-        let (text, color) = reached ? ("已完成", Color.green) : progressText(state)
-        VStack(alignment: .leading, spacing: 3) {
-            // 项目名跟任务标题同理：这是长期层，用户要靠这行字认出是哪个项目，
-            // 截断掉的部分往往正是区分度所在，撤掉单行截断，按需换行完整显示。
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(project.title).font(.system(size: Typography.title))
-                if project.effectiveCadence.isHabit {
-                    Text(project.effectiveCadence.displayName)
-                        .font(.system(size: Typography.tiny, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Color.gray.opacity(0.22), in: Capsule())
-                        .fixedSize()
+        HStack(spacing: 12) {
+            // 名字短：状态跟在名字后面，一行放下；名字长：名字按需换行完整显示
+            // （截断掉的部分往往正是区分度所在），状态挪到进度条下面。
+            ViewThatFits(in: .horizontal) {
+                VStack(alignment: .leading, spacing: 5) {
+                    titleLine(wrapping: false)
+                    bar
                 }
-                Spacer(minLength: 0)
-                if let count = project.countLabel {
-                    Text(count).font(.system(size: Typography.subtitle).monospacedDigit())
-                        .foregroundStyle(reached ? Color.green : .secondary)
-                        .fixedSize()
+                VStack(alignment: .leading, spacing: 5) {
+                    titleLine(wrapping: true)
+                    bar
+                    statusText
                 }
             }
-            ProgressView(value: project.progressFraction)
-                .controlSize(.small)
-                .tint(reached ? .green : (state.isStale ? .orange : .blue))
-            Text(text).font(.system(size: Typography.subtitle)).foregroundStyle(color)
+            manageButton
         }
         .contentShape(Rectangle())
+        .contextMenu(menuItems: menu)
+    }
+
+    private func titleLine(wrapping: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(project.title).font(.system(size: Typography.title))
+                .lineLimit(wrapping ? nil : 1)
+            if project.effectiveCadence.isHabit {
+                Text(project.effectiveCadence.displayName)
+                    .font(.system(size: Typography.tiny, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Color.gray.opacity(0.22), in: Capsule())
+                    .fixedSize()
+            }
+            if !wrapping { statusText.fixedSize() }
+            Spacer(minLength: 0)
+            if let count = project.countLabel {
+                Text(count).font(.system(size: Typography.subtitle).monospacedDigit())
+                    .foregroundStyle(reached ? Color.green : .secondary)
+                    .fixedSize()
+            }
+        }
+    }
+
+    private var statusText: some View {
+        Text(status.0).font(.system(size: Typography.subtitle)).foregroundStyle(status.1)
+    }
+
+    private var bar: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.1))
+                Capsule().fill(reached ? Color.green : (state.isStale ? .orange : .blue))
+                    .frame(width: g.size.width * project.progressFraction)
+            }
+        }
+        .frame(height: 4)
+    }
+
+    private var manageButton: some View {
+        Menu(content: menu) {
+            Text("管理")
+                .font(.system(size: Typography.subtitle, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Color.accentColor.opacity(hovering ? 0.28 : 0.15),
+                            in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { hovering = $0 }
     }
 }
 

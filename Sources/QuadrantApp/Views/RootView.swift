@@ -29,14 +29,26 @@ struct RootView: View {
             QuickEntryView(state: state, focus: $focus)
             Divider()
 
-            // 改日期后任务落到当前筛选之外时的提示，几秒后自动消失
+            // 提示条（改日期落到筛选之外 / 删除 / 跳过后可撤销），几秒后自动消失。
+            // 不是输入框：不加 FocusState，出现、消失、点「撤销」都不动焦点。
+            // 「撤销」是普通按钮，刻意不绑 ⌘Z（⌘Z 已经通过主菜单留给输入框的文字撤销）。
             if let notice = state.notice {
-                Text(notice)
-                    .font(.system(size: Typography.subtitle))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Color.accentColor.opacity(0.12))
+                HStack(spacing: 8) {
+                    Text(notice)
+                        .font(.system(size: Typography.subtitle))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if state.noticeUndo != nil {
+                        Button("撤销") { state.undoRemoval() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: Typography.subtitle, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.12))
+                .onHover { state.setNoticeHovering($0) }
                 Divider()
             }
 

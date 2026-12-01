@@ -351,12 +351,14 @@ struct ScheduleView: View {
                                 }
                             }
                         } else {
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 9) {
                                 ForEach(projects) { p in
+                                    if p.id != projects.first?.id { Divider() }
                                     ProjectRow(project: p,
                                                state: progressState(for: p, now: Date(),
-                                                                    calendar: state.calendar))
-                                        .contextMenu { projectMenu(p) }
+                                                                    calendar: state.calendar)) {
+                                        projectMenu(p)
+                                    }
                                 }
                             }
                         }
@@ -379,7 +381,7 @@ struct ScheduleView: View {
         .background(Color.black.opacity(0.12))
     }
 
-    /// 项目行右键菜单。数量制：+1 / −1 用来修正（不是"打勾"，打勾走日程里的实例）；
+    /// 项目行的菜单（右键整行，或点「管理」按钮）。数量制：+1 / −1 用来修正（不是"打勾"，打勾走日程里的实例）；
     /// 百分比制：几个档位；节奏；归档。规则都在 Core。
     @ViewBuilder
     private func projectMenu(_ p: Project) -> some View {

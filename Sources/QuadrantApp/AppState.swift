@@ -55,7 +55,13 @@ final class AppState: ObservableObject {
     @Published var pendingDeleteID: UUID?
     /// 一行几秒后自动消失的提示（改到当前筛选范围之外时用）。
     @Published var notice: String?
+    /// 提示条上「撤销」按钮对应的那一条被删 / 被跳过的任务（nil = 这条提示不带撤销）。
+    /// **只有一个槽位**：新的删除 / 跳过顶掉旧的；任何别的提示出现、6 秒到、面板关闭都清空。
+    /// 与 `notice` 同生共死——提示条显示的就是当前可撤销的那一条。
+    @Published private(set) var noticeUndo: RemovedTask?
     private var noticeToken = 0
+    /// 鼠标悬停在提示条上时暂停自动消失。
+    private var noticeHovering = false
 
     /// 行内编辑框的草稿，由「保存」带进来；「取消」没有草稿。
     struct TaskEditDraft: Equatable {
@@ -184,10 +190,23 @@ extension AppState {
         if wasDone { generateHabits() }
     }
 
+    /// 桌面小组件打的勾：规则同 `complete(_:)`，只是时刻用点下去那一刻。返回是否真的改了什么。
+    @discardableResult
+    func applyWidgetToggles(_ requests: [WidgetToggleRequest]) -> Bool {
+        var work = db
+        guard applyWidgetRequests(requests, to: &work, now: Date(), calendar: calendar) > 0 else { return false }
+        db = work
+        persist()
+        generateHabits()          // 取消打勾可能让项目恢复生成，同 complete(_:)
+        return true
+    }
+
     /// 跳过一条习惯实例（右键菜单）：移除、不算完成。规则在 Core 的
     /// `skipHabitInstance`；不弹确认框——右键再点一次已经够刻意。
     func skipHabitInstance(_ task: TaskItem) {
-        if QuadrantCore.skipHabitInstance(task.id, in: &db) { persist() }
+        guard let removed = skipHabitInstanceUndoable(task.id, in: &db) else { return }
+        persist()
+        showNotice("已跳过「\(removed.task.title)」", seconds: Self.undoSeconds, undo: removed)
     }
 }
 
@@ -374,7 +393,9 @@ extension AppState {
     /// 补齐各习惯型项目缺的周期实例。触发时机（见 `AppDelegate`）：启动、每次打开面板、
     /// 跨天（`NSCalendarDayChanged`）、从睡眠唤醒（`NSWorkspace.didWakeNotification`）。
     /// 生成函数幂等，重复调用无害；生成了 >0 条才落盘（落盘会触发 `onPersist` 刷新菜单栏图标）。
-    /// 没生成时不写回 `db`：游标的"暂停期间推进"每次都能重新算出来，不值得为它落盘。
+    /// 没生成但游标被推过了暂停期，也要写回：暂停可能因为跳过 / 删除一条欠账而解除，那两个
+    /// 入口不守游标，游标若还停在几周前，补出来的就会是几周前的日子，而不是当期。
+    /// 每个暂停中的项目每个周期最多因此落盘一次。
     ///
     /// `objectWillChange.send()`：面板常驻，body 里的"今天"是渲染时的 `Date()`，
     /// 跨天后没有任何 @Published 变化就不会重算——这里顺手让界面刷新一次。
@@ -382,7 +403,7 @@ extension AppState {
     func generateHabits(now: Date = Date()) -> Int {
         var work = db
         let made = generateHabitInstances(in: &work, now: now, calendar: calendar)
-        if made > 0 {
+        if work != db {
             db = work
             persist()
         } else {
@@ -483,14 +504,25 @@ extension AppState {
         }
     }
 
-    func showNotice(_ text: String, seconds: Double = 4) {
+    /// 提示条的唯一入口（改日期提示和删除 / 跳过的撤销提示共用）。`undo` 非 nil → 条上多一个「撤销」。
+    /// 每次调用都顶掉上一条（含它的撤销槽位）。
+    func showNotice(_ text: String, seconds: Double = 4, undo: RemovedTask? = nil) {
         notice = text
+        noticeUndo = undo
         noticeToken += 1
         let token = noticeToken
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            if let self, self.noticeToken == token { self.notice = nil }
+            // 悬停中不清：离开时 setNoticeHovering(false) 会重新计时
+            if let self, self.noticeToken == token, !self.noticeHovering { self.clearNotice() }
         }
+    }
+
+    private func clearNotice() {
+        noticeToken += 1          // 作废还在睡的计时任务
+        notice = nil
+        noticeUndo = nil
+        noticeHovering = false
     }
 
     /// 右键「删除」：那一行就地变成确认行，不改数据。
@@ -499,6 +531,29 @@ extension AppState {
     /// 确认行上的「删除」：真正删除。规则（习惯实例不可删、不动项目计数）在 Core 的 `deleteTask`。
     func confirmDelete(_ task: TaskItem) {
         pendingDeleteID = nil
-        if QuadrantCore.deleteTask(task.id, in: &db) { persist() }
+        guard let removed = deleteTaskUndoable(task.id, in: &db) else { return }
+        persist()
+        showNotice("已删除「\(removed.task.title)」", seconds: Self.undoSeconds, undo: removed)
+    }
+
+    /// 提示条上的「撤销」：把最近一次删除 / 跳过的任务原样放回原下标（规则在 Core 的 `restoreTask`）。
+    /// 不碰焦点：提示条不是输入框，点按钮不该移动焦点，这里也不请求任何焦点。
+    func undoRemoval() {
+        guard let removed = noticeUndo else { return }
+        clearNotice()
+        if restoreTask(removed, in: &db) { persist() }
+    }
+
+    /// 面板关闭：撤销槽位作废（提示条一并收掉）。
+    func discardUndo() {
+        if noticeUndo != nil { clearNotice() }
+    }
+
+    static let undoSeconds = 6.0
+
+    /// 悬停暂停：进入时暂停（到点也不清），离开时重新给 2 秒再消失。
+    func setNoticeHovering(_ hovering: Bool) {
+        noticeHovering = hovering
+        if !hovering, let text = notice { showNotice(text, seconds: 2, undo: noticeUndo) }
     }
 }

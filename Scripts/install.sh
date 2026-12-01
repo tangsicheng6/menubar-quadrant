@@ -57,10 +57,20 @@ ditto "$SRC_APP" "$DEST_APP"
 echo "已拷贝到：$DEST_APP"
 
 echo ""
-echo "== 第 4 步：重新签名 =="
-# 拷贝/覆盖后签名可能失效（路径变了、资源分支被 ditto 重写），这里强制重签一次。
-codesign --force --sign - "$DEST_APP"
-echo "签名完成。"
+echo "== 第 4 步：核对签名 =="
+# 不重签：build-app.sh 已经签好，ditto 会原样保留；这里若用临时签名重签，桌面小组件会被系统拒绝。
+codesign --verify --deep --strict "$DEST_APP"
+echo "签名有效。"
+if [ -d "$DEST_APP/Contents/PlugIns/QuadrantWidget.appex" ]; then
+    LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+    # 让系统认到 /Applications 里这份（含链接和小组件）；.build 里那份别登记
+    "$LSREGISTER" -u "$PWD/$SRC_APP" > /dev/null 2>&1 || true
+    "$LSREGISTER" -f "$DEST_APP"
+    rm -rf "$SRC_APP"
+    # 旧版小组件进程还在内存里跑着，结束它，系统会用新装的这份重新拉起
+    pkill -f "$DEST_APP/Contents/PlugIns/QuadrantWidget.appex" || true
+    echo "含桌面小组件：在桌面右键 →「编辑小组件」→ 搜「四象限」。"
+fi
 
 echo ""
 echo "== 安装完成 =="

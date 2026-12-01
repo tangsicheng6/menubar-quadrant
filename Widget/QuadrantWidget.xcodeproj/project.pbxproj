@@ -1,0 +1,19 @@
+// !$*UTF8*$!
+// 手写的最小工程：只有一个小组件扩展 target。app 本体仍由 SwiftPM 构建，
+// Scripts/build-app.sh 把这里的产物放进 app 的 Contents/PlugIns。
+// QuadrantCore 的源码直接编进扩展（同一份文件，不是拷贝）。
+{ archiveVersion = 1; classes = {}; objectVersion = 77; objects = {
+A1 = {isa = PBXProject; attributes = {}; buildConfigurationList = CL0; compatibilityVersion = "Xcode 14.0"; developmentRegion = "zh-Hans"; knownRegions = ("zh-Hans", Base); mainGroup = G0; productRefGroup = GP; projectDirPath = ""; projectRoot = ""; targets = (T1); };
+G0 = {isa = PBXGroup; children = (SW, SC, GP); sourceTree = "<group>"; };
+GP = {isa = PBXGroup; children = (P1); name = Products; sourceTree = "<group>"; };
+SW = {isa = PBXFileSystemSynchronizedRootGroup; path = Sources; sourceTree = "<group>"; };
+SC = {isa = PBXFileSystemSynchronizedRootGroup; name = QuadrantCore; path = ../Sources/QuadrantCore; sourceTree = "<group>"; };
+P1 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = QuadrantWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+T1 = {isa = PBXNativeTarget; buildConfigurationList = CL1; buildPhases = (B1S, B1F); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (SW, SC); name = QuadrantWidget; productName = QuadrantWidget; productReference = P1; productType = "com.apple.product-type.app-extension"; };
+B1S = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+B1F = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+CL0 = {isa = XCConfigurationList; buildConfigurations = (C0); defaultConfigurationName = Release; };
+CL1 = {isa = XCConfigurationList; buildConfigurations = (C1); defaultConfigurationName = Release; };
+C0 = {isa = XCBuildConfiguration; buildSettings = { MACOSX_DEPLOYMENT_TARGET = 14.0; SDKROOT = macosx; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-O"; SWIFT_COMPILATION_MODE = wholemodule; PRODUCT_NAME = "$(TARGET_NAME)"; ALWAYS_SEARCH_USER_PATHS = NO; }; name = Release; };
+C1 = {isa = XCBuildConfiguration; buildSettings = { PRODUCT_BUNDLE_IDENTIFIER = "com.tsc.menubar-quadrant.widget"; GENERATE_INFOPLIST_FILE = YES; INFOPLIST_FILE = Info.plist; CODE_SIGN_ENTITLEMENTS = Widget.entitlements; CODE_SIGN_STYLE = Manual; CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO; APPLICATION_EXTENSION_API_ONLY = YES; SKIP_INSTALL = YES; MARKETING_VERSION = 0.1.0; CURRENT_PROJECT_VERSION = 1; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks"; }; name = Release; };
+}; rootObject = A1; }
